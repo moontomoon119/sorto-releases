@@ -1,0 +1,72 @@
+name: Sync Sorto Release to soonar.io
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "동기화할 릴리즈 태그 (예: v1.0.0, 비우면 최신 릴리즈)"
+        required: false
+        default: ""
+      create_release_post:
+        description: "블로그 릴리즈 공지 글 자동 발행 여부"
+        type: boolean
+        required: false
+        default: true
+
+jobs:
+  sync-to-soonar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build release payload & sync to soonar.io
+        env:
+          SOONAR_ADMIN_API_KEY: ${{ secrets.SOONAR_ADMIN_API_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REPO: ${{ github.event_name == 'release' && github.repository || 'moontomoon119/sorto-releases' }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          INPUT_CREATE_POST: ${{ inputs.create_release_post }}
+        run: |
+          if [ -z "$SOONAR_ADMIN_API_KEY" ]; then
+            echo "::error::GitHub Repository Secret 'SOONAR_ADMIN_API_KEY'가 설정되지 않았습니다."
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_CREATE_POST" = "false" ]; then
+            CREATE_POST=false
+          else
+            CREATE_POST=true
+          fi
+
+          PAYLOAD=$(jq -n \
+            --arg githubRepo "$GITHUB_REPO" \
+            --arg tag "$RELEASE_TAG" \
+            --arg slug "sorto" \
+            --arg name "Sorto" \
+            --arg category "Windows" \
+            --argjson createPost "$CREATE_POST" \
+            '{
+              githubRepo: $githubRepo,
+              tag: (if $tag == "" then null else $tag end),
+              slug: $slug,
+              name: $name,
+              category: $category,
+              platforms: ["Windows"],
+              autoSyncGithub: true,
+              createReleasePost: $createPost
+            } | with_entries(select(.value != null))')
+
+          HTTP_STATUS=$(curl -sS -o response.json -w "%{http_code}" \
+            -X POST "https://www.soonar.io/api/projects" \
+            -H "Authorization: Bearer ${SOONAR_ADMIN_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
+
+          echo "HTTP Status: $HTTP_STATUS"
+          cat response.json
+          echo ""
+
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "::error::soonar.io 프로젝트 동기화 실패 (HTTP $HTTP_STATUS)"
+            exit 1
+          fi
